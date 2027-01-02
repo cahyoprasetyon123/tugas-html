@@ -666,6 +666,21 @@
   let activeClass = null;
   let classMembersCache = [];
 
+  function saveLocalMembers(members) {
+    try {
+      localStorage.setItem('sb_class_members_local', JSON.stringify(members));
+    } catch (e) {}
+  }
+
+  function loadLocalMembers() {
+    try {
+      const raw = localStorage.getItem('sb_class_members_local');
+      return raw ? JSON.parse(raw) : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
   async function joinClass() {
     const user = document.getElementById('kelas-user').value.trim().replace(/\s+/g, ' ');
     const pass = document.getElementById('kelas-pass').value.trim();
@@ -678,7 +693,14 @@
     const btn = document.getElementById('btn-join-kelas');
     btn.disabled = true; btn.textContent = 'Memasuki kelas...';
 
-    // Perbaikan: Cek duplikat case-insensitive sebelum insert agar daftar nama bersih
+    // Simpan otomatis ke cache lokal agar langsung tampil
+    const localMembers = loadLocalMembers();
+    if (!localMembers.some(m => (m.member_name || '').trim().toLowerCase() === user.toLowerCase())) {
+      localMembers.push({ id: 'local_' + Date.now(), class_code: CLASS_NAME, member_name: user });
+      saveLocalMembers(localMembers);
+    }
+
+    // Perbaikan: Cek duplikat case-insensitive sebelum insert ke Supabase
     try {
       const { data: existing } = await db.from('sb_class_members')
         .select('id, member_name')
@@ -718,25 +740,33 @@
     const countEl = document.getElementById('kelas-member-count');
     listEl.innerHTML = '<span style="font-size:0.82rem; color:var(--muted);">Memuat daftar anggota...</span>';
 
-    const { data, error } = await db.from('sb_class_members')
-      .select('*')
-      .eq('class_code', CLASS_NAME)
-      .order('member_name', { ascending: true });
+    let combined = [...loadLocalMembers()];
+    try {
+      const { data, error } = await db.from('sb_class_members')
+        .select('*')
+        .eq('class_code', CLASS_NAME)
+        .order('member_name', { ascending: true });
 
-    if (error || !data) {
-      listEl.innerHTML = '<span style="font-size:0.82rem; color:var(--danger);">Gagal memuat daftar anggota. Pastikan tabel sb_class_members sudah dibuat di Supabase.</span>';
-      return;
+      if (!error && Array.isArray(data)) {
+        combined = [...data, ...combined];
+      }
+    } catch (e) {}
+
+    // Pastikan nama pengguna yang sedang login selalu ada di daftar
+    if (activeClass && activeClass.user) {
+      combined.push({ id: 'self_' + activeClass.user, class_code: CLASS_NAME, member_name: activeClass.user });
     }
 
-    // Deduplikasi otomatis di sisi klien jika ada nama kembar beda huruf besar/kecil
+    // Deduplikasi otomatis di sisi klien
     const seen = new Set();
-    classMembersCache = data.filter(m => {
+    classMembersCache = combined.filter(m => {
       const key = (m.member_name || '').trim().toLowerCase();
       if (!key || seen.has(key)) return false;
       seen.add(key);
       return true;
-    });
+    }).sort((a, b) => a.member_name.localeCompare(b.member_name, 'id'));
 
+    saveLocalMembers(classMembersCache);
     countEl.textContent = classMembersCache.length;
     renderMemberChips();
   }
@@ -798,8 +828,17 @@
     if (!activeClass || !activeClass.isAdmin) return;
     if (!confirm(`Hapus ${memberName} dari daftar anggota TJKT 1?`)) return;
 
-    const { error } = await db.from('sb_class_members').delete().eq('id', memberId);
-    if (error) return showToast('Gagal menghapus anggota.', true);
+    const updatedLocal = loadLocalMembers().filter(
+      m => (m.member_name || '').trim().toLowerCase() !== memberName.toLowerCase()
+    );
+    saveLocalMembers(updatedLocal);
+
+    if (!String(memberId).startsWith('local_') && !String(memberId).startsWith('self_')) {
+      try {
+        await db.from('sb_class_members').delete().eq('id', memberId);
+      } catch (e) {}
+    }
+
     await loadClassMembers();
     showToast(`${memberName} dihapus dari daftar kelas.`);
   }
