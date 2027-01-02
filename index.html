@@ -335,6 +335,15 @@
     } catch (e) {}
   }
 
+  // Simpan otomatis nama panggilan
+  document.addEventListener('input', e => {
+    if (e.target.id === 'kelas-user') { try { localStorage.setItem('sb_class_name', e.target.value); } catch (err) {} }
+  });
+  try { const n = localStorage.getItem('sb_class_name'); if (n) document.getElementById('kelas-user').value = n; } catch (e) {}
+
+  // Perbarui daftar anggota otomatis
+  setInterval(() => { if (activeClass && !document.hidden) loadClassMembers(); }, 10000);
+
   function saveClassSession() {
     if (activeClass) {
       localStorage.setItem('sb_class_session', JSON.stringify(activeClass));
@@ -701,22 +710,25 @@
     }
 
     // Perbaikan: Cek duplikat case-insensitive sebelum insert ke Supabase
+    let saveFailed = false;
     try {
-      const { data: existing } = await db.from('sb_class_members')
+      const { data: existing, error: readError } = await db.from('sb_class_members')
         .select('id, member_name')
         .eq('class_code', CLASS_NAME);
       const alreadyExists = (existing || []).some(
         m => (m.member_name || '').trim().toLowerCase() === user.toLowerCase()
       );
       if (!alreadyExists) {
-        await db.from('sb_class_members').insert([{ class_code: CLASS_NAME, member_name: user }]);
+        const { error } = await db.from('sb_class_members').insert([{ class_code: CLASS_NAME, member_name: user }]);
+        if (error && error.code !== '23505') saveFailed = true;
       }
-    } catch (e) {}
+      if (readError) saveFailed = true;
+    } catch (e) { saveFailed = true; }
 
     btn.disabled = false; btn.textContent = 'Masuk Ruang Kelas';
 
     const isAdmin = (pass === CLASS_ADMIN_PASS);
-    activeClass = { user, code: CLASS_NAME, isAdmin };
+    activeClass = { user, code: CLASS_NAME, isAdmin, unsaved: saveFailed };
     saveClassSession();
 
     enterClassRoomUI();
@@ -738,7 +750,15 @@
   async function loadClassMembers() {
     const listEl = document.getElementById('kelas-members-list');
     const countEl = document.getElementById('kelas-member-count');
-    listEl.innerHTML = '<span style="font-size:0.82rem; color:var(--muted);">Memuat daftar anggota...</span>';
+    if (!classMembersCache.length) listEl.innerHTML = '<span style="font-size:0.82rem; color:var(--muted);">Memuat daftar anggota...</span>';
+
+    // Coba simpan ulang nama jika sebelumnya gagal tersimpan
+    if (activeClass && activeClass.unsaved) {
+      try {
+        const { error } = await db.from('sb_class_members').insert([{ class_code: CLASS_NAME, member_name: activeClass.user }]);
+        if (!error || error.code === '23505') { activeClass.unsaved = false; saveClassSession(); }
+      } catch (e) {}
+    }
 
     let combined = [...loadLocalMembers()];
     try {
@@ -748,7 +768,7 @@
         .order('member_name', { ascending: true });
 
       if (!error && Array.isArray(data)) {
-        combined = [...data, ...combined];
+        combined = [...data];
       }
     } catch (e) {}
 
@@ -835,8 +855,11 @@
 
     if (!String(memberId).startsWith('local_') && !String(memberId).startsWith('self_')) {
       try {
-        await db.from('sb_class_members').delete().eq('id', memberId);
-      } catch (e) {}
+        const { error } = await db.from('sb_class_members').delete().eq('id', memberId);
+        if (error) throw error;
+      } catch (e) {
+        return showToast('Gagal menghapus anggota, coba lagi.', true);
+      }
     }
 
     await loadClassMembers();
