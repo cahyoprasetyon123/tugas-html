@@ -205,6 +205,18 @@
         <input type="text" id="kelas-code" value="TJKT 1" readonly />
       </div>
       <div class="form-group">
+        <button type="button" class="btn btn-outline btn-sm" id="tab-daftar" onclick="setClassMode(true)">Daftar</button>
+        <button type="button" class="btn btn-outline btn-sm" id="tab-masuk" onclick="setClassMode(false)">Masuk</button>
+      </div>
+      <div class="form-group">
+        <label>Username (huruf kecil, angka, _)</label>
+        <input type="text" id="kelas-uname" maxlength="20" placeholder="contoh: cahyo_12" />
+      </div>
+      <div class="form-group">
+        <label>Kode Rahasia Kamu (minimal 8 karakter)</label>
+        <input type="password" id="kelas-secret" />
+      </div>
+      <div class="form-group">
         <label>Nama Panggilan Kamu</label>
         <input type="text" id="kelas-user" placeholder="Contoh: Budi" />
       </div>
@@ -690,14 +702,42 @@
     }
   }
 
-  async function joinClass() {
-    const user = document.getElementById('kelas-user').value.trim().replace(/\s+/g, ' ');
-    const pass = document.getElementById('kelas-pass').value.trim();
+  let authClient = null, classRegister = true;
+  const auth = () => (authClient || (authClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { storageKey: 'sb-kelas' } }))).auth;
 
-    if (!user) return showToast('Isi nama panggilan kamu!', true);
-    if (pass !== CLASS_SECRET_PASS && pass !== CLASS_ADMIN_PASS) {
-      return showToast('Kode akses kelas salah! Minta kode yang benar ke teman sekelas.', true);
+  function setClassMode(register) {
+    classRegister = register;
+    ['kelas-user', 'kelas-pass'].forEach(id => document.getElementById(id).closest('.form-group').style.display = register ? '' : 'none');
+    document.getElementById('tab-daftar').classList.toggle('btn-outline', !register);
+    document.getElementById('tab-masuk').classList.toggle('btn-outline', register);
+    document.getElementById('btn-join-kelas').textContent = register ? 'Daftar Akun' : 'Masuk Ruang Kelas';
+  }
+  try { document.getElementById('kelas-uname').value = localStorage.getItem('sb_class_uname') || ''; } catch (e) {}
+  setClassMode(!document.getElementById('kelas-uname').value);
+
+  async function joinClass() {
+    const uname = document.getElementById('kelas-uname').value.trim().toLowerCase();
+    const secret = document.getElementById('kelas-secret').value;
+    let user = document.getElementById('kelas-user').value.trim().replace(/\s+/g, ' ');
+    const pass = classRegister ? document.getElementById('kelas-pass').value.trim() : '';
+
+    if (!/^[a-z0-9_]{3,20}$/.test(uname) || secret.length < 8) return showToast('Username 3-20 karakter dan kode rahasia minimal 8 karakter.', true);
+    if (classRegister) {
+      if (!user) return showToast('Isi nama panggilan kamu!', true);
+      if (pass !== CLASS_SECRET_PASS && pass !== CLASS_ADMIN_PASS) {
+        return showToast('Kode akses kelas salah! Minta kode yang benar ke teman sekelas.', true);
+      }
     }
+    const email = uname + '@secretbox-app.com';
+    const res = classRegister
+      ? await auth().signUp({ email, password: secret, options: { data: { name: user } } })
+      : await auth().signInWithPassword({ email, password: secret });
+    if (res.error || !res.data.session) {
+      return showToast(classRegister ? 'Gagal daftar. Username mungkin sudah dipakai, coba Masuk.' : 'Username atau kode rahasia salah.', true);
+    }
+    user = res.data.user.user_metadata?.name || user || uname;
+    document.getElementById('kelas-secret').value = '';
+    try { localStorage.setItem('sb_class_uname', uname); } catch (e) {}
 
     const btn = document.getElementById('btn-join-kelas');
     btn.disabled = true; btn.textContent = 'Memasuki kelas...';
@@ -725,7 +765,7 @@
       if (readError) saveFailed = true;
     } catch (e) { saveFailed = true; }
 
-    btn.disabled = false; btn.textContent = 'Masuk Ruang Kelas';
+    btn.disabled = false; setClassMode(false);
 
     const isAdmin = (pass === CLASS_ADMIN_PASS);
     activeClass = { user, code: CLASS_NAME, isAdmin, unsaved: saveFailed };
@@ -901,6 +941,7 @@
   }
 
   function leaveClass() {
+    auth().signOut({ scope: 'local' });
     activeClass = null;
     saveClassSession();
     document.getElementById('kelas-join-card').style.display = 'block';
@@ -1032,7 +1073,8 @@
     // Auto-restore sesi Kelas TJKT 1 jika ada
     try {
       const savedClass = localStorage.getItem('sb_class_session');
-      if (savedClass) {
+      const { data: sesi } = await auth().getSession();
+      if (savedClass && sesi.session) {
         activeClass = JSON.parse(savedClass);
         await enterClassRoomUI();
       }
